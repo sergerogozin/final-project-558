@@ -1,0 +1,364 @@
+import hashlib
+from bisect import bisect_left
+import time
+from mpi4py import MPI
+
+
+comm = MPI.COMM_WORLD
+rank = comm.Get_rank()
+size = comm.Get_size()
+
+
+TAG_PUT = 1
+TAG_GET = 2
+TAG_SET_ONLINE = 3
+TAG_GET_STATS = 4
+TAG_SHUTDOWN = 99
+
+
+token_ring = []
+token_node_map = {}
+
+
+preference_list_length = 3
+
+node_write_history = []
+
+
+node_info = {
+    'id': f'node-{rank}',
+    'token': None,
+    'is_online': True
+}
+
+
+db = {}
+
+
+def get(key):
+    if key in db:
+        return list(db[key])
+    else:
+        return None
+
+
+def put(key, obj, context):    
+    if key not in db:
+        db[key] = [{ 
+            'data': obj,
+            'context': context
+        }]
+    else:
+        filtered_entries = []
+        should_store_new = True
+
+        for entry in db[key]:
+            comparison_outcome = compare_clocks(entry['context'], context)
+
+            if comparison_outcome == 'clock2 is descendant' or comparison_outcome == 'same':
+                continue
+            elif comparison_outcome == 'clock1 is descendant':
+                should_store_new = False
+                filtered_entries.append(entry)
+            else:
+                filtered_entries.append(entry)
+
+        if should_store_new:
+            filtered_entries.append({
+                'data': obj,
+                'context': context
+            })
+        
+        db[key] = filtered_entries
+
+
+def advance_clock(context, max_clock_len=None): 
+    if not context:
+        return [ (node_info['id'], 1) ]
+
+    updated_context = []
+    found = False
+
+    for pair in context:
+        if pair[0] == node_info['id']:
+            updated_context.append( (pair[0], pair[1] + 1) )
+            found = True
+        else: 
+            updated_context.append(pair)
+    
+    if not found:
+        updated_context.append( (node_info['id'], 1) )
+
+    if max_clock_len is not None and max_clock_len > 0:
+        if len(updated_context) > max_clock_len:
+            len_difference = len(updated_context) - max_clock_len
+            updated_context = updated_context[len_difference:]
+
+    return updated_context
+
+
+def compare_clocks(clock1, clock2):
+    clock2_is_descendant = is_descendant(clock1, clock2)
+    clock1_is_descendant = is_descendant(clock2, clock1)
+
+    if clock1_is_descendant and clock2_is_descendant:
+        return 'same'
+    elif clock1_is_descendant:
+        return 'clock1 is descendant'
+    elif clock2_is_descendant:
+        return 'clock2 is descendant'
+    else:
+        return 'concurrent'
+
+
+def is_descendant(ancestor_clock, descendant_clock):
+    for descendant_pair in descendant_clock: 
+        for ancestor_pair in ancestor_clock:
+            if ancestor_pair[0] == descendant_pair[0]:
+                if ancestor_pair[1] > descendant_pair[1]:
+                    return False
+                else:
+                    break
+
+    for ancestor_pair in ancestor_clock:
+        missing_in_descendant = True
+
+        for descendant_pair in descendant_clock:
+            if descendant_pair[0] == ancestor_pair[0]:
+                missing_in_descendant = False
+                break
+        
+        if missing_in_descendant:
+            return False
+
+    return True
+
+
+def get_preference_ids(key):
+    key_token = convert_to_token(key)
+    
+    #this is the index of the coordinator token
+    index = bisect_left(token_ring, key_token) % len(token_ring)
+    
+    preference_node_ids = []
+
+    while len(preference_node_ids) < preference_list_length:
+        token = token_ring[index]        
+        preference_node_ids.append(token_node_map[token])
+
+        #wraps around back to 0 if goes over the length of the token_ring list
+        index = (index + 1) % len(token_ring)
+    
+    return preference_node_ids
+
+
+def convert_to_token(key):
+    key_bytes = key.encode('utf-8')
+    hashed_key = hashlib.md5(key_bytes, usedforsecurity=False).digest()
+    return int.from_bytes(hashed_key, byteorder='big', signed=False)
+
+
+def initialize_token_ring_and_map():
+    token_ring.clear()
+    token_node_map.clear()
+    
+    for i in range(1, size): 
+        node_token = convert_to_token(f'node-{i}')
+        token_ring.append(node_token)
+        token_node_map[node_token] = f'node-{i}'
+
+    token_ring.sort()
+
+
+def run_storage_node():
+    node_info['token'] = convert_to_token(node_info['id'])
+
+    while True:
+        status = MPI.Status()
+        payload = comm.recv(source=0, tag=MPI.ANY_TAG, status=status)
+        tag = status.Get_tag()
+
+        if tag == TAG_SHUTDOWN:
+            break
+        elif tag == TAG_GET:
+            if not node_info['is_online']:
+                comm.send({'ok': False, 'reason': 'offline'}, dest=0, tag=TAG_GET)
+                continue
+
+            comm.send({'ok': True, 'versions': get(payload['key'])}, dest=0, tag=TAG_GET)
+        elif tag == TAG_PUT:
+            if not node_info['is_online']:
+                comm.send({'ok': False, 'reason': 'offline'}, dest=0, tag=TAG_PUT)
+                continue    
+
+            context = advance_clock(payload.get('context'), payload.get('max_clock_len'))
+            put(payload['key'], payload['obj'], context)
+            entries = db.get(payload['key'], [])
+            
+            comm.send({
+                'ok': True,
+                'node_id': node_info['id'],
+                'context': context,
+                'versions': entries,
+            }, dest=0, tag=TAG_PUT)
+
+
+def run_driver_node(num_writes=10, max_clock_len=10):
+    if size < 2:
+        raise RuntimeError("Need at least 2 MPI ranks: 1 driver + >=1 storage node(s).")
+
+    initialize_token_ring_and_map()
+
+    key = "test-key"
+    context = None
+    total_clock_len = 0
+
+    start = time.perf_counter()
+
+    for i in range(num_writes):
+
+        prefs = get_preference_ids(key)
+        target_rank = node_id_to_rank(prefs[0])
+
+        reply = comm.sendrecv(
+            {
+                "key": key,
+                "obj": f"val-{i}",
+                "context": context,
+                "max_clock_len": max_clock_len,
+            },
+            dest=target_rank,
+            sendtag=TAG_PUT,
+            source=target_rank,
+            recvtag=TAG_PUT,
+        )
+
+        if reply.get("ok"):
+            context = reply["context"]
+            total_clock_len += len(context) if context else 0
+
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    avg_clock_len = total_clock_len / num_writes if num_writes else 0
+
+    print(
+        f"Completed {num_writes} writes in {elapsed_ms:.2f} ms "
+        f"(max_clock_len={max_clock_len}, avg_clock_len={avg_clock_len:.2f})"
+    )
+
+    for worker_rank in range(1, size):
+        comm.send(None, dest=worker_rank, tag=TAG_SHUTDOWN)
+
+
+def node_id_to_rank(node_id):
+    return int(node_id.split('-')[1])
+
+
+if __name__ == "__main__":
+    if rank == 0:
+        run_driver_node(num_writes=5000, max_clock_len=10)
+    else:
+        run_storage_node()
+
+
+# def driver_truncated():
+#     initialize_token_ring_and_map()
+
+#     online_map = {f"node-{rank}": True for rank in range(1, size)}
+#     preference_ids = get_preference_ids(target_key)
+#     context = None
+
+#     print(
+#         f"[Driver-Baseline] Key='{target_key}' | max_clock_len={max_clock_len} | "
+#         f"pref_ids={preference_ids}"
+#     )
+
+#     #turns the key's preferred nodes offline
+#     for node_id in preference_ids:
+#         rank = node_id_to_rank(node_id)
+#         online_map[node_id] = False
+#         reply = send_rpc(rank, TAG_SET_ONLINE, False)
+#         print(f"[Driver-Baseline] Set {node_id} (rank {rank}) offline -> {reply}")
+
+    
+#     for step in range(num_writes):
+#         target_rank = pick_random_online_rank(online_map, rng)
+
+#         payload = {
+#             "key": target_key,
+#             "value": f"v-trunc-{step}-from-rank-{target_rank}",
+#             "context": context,
+#             "max_clock_len": max_clock_len,
+#         }
+#         reply = send_rpc(target_rank, TAG_PUT, payload)
+
+#         if reply.get("ok"):
+#             node_write_history.append(f'node-{target_rank}')
+#             context = reply.get("context", context)
+#             print(
+#                 f"[Driver-Baseline][Step {step:02d}] rank={target_rank} | "
+#                 f"clock_len={reply.get('clock_len')} | clock={context}"
+#             )
+#         else:
+#             print(f"[Driver-Baseline][Step {step:02d}] rank={target_rank} rejected: {reply}")
+        
+
+
+
+
+
+# def put(key, obj, context):
+#     new_context = advance_clock(context)
+    
+#     if key not in db:
+#         db[key] = [{ 
+#             'data': obj,
+#             'context': [ (node_info['id'], 1) ]
+#         }]
+#     else:
+#         filtered_entries = []
+#         should_store_new = True
+
+#         for entry in db[key]:
+#             comparison_outcome = compare_clocks(entry['context'], new_context)
+
+#             if comparison_outcome == 'clock2 is descendant' or comparison_outcome == 'same':
+#                 continue
+#             elif comparison_outcome == 'clock1 is descendant':
+#                 should_store_new = False
+#                 filtered_entries.append(entry)
+#             else:
+#                 filtered_entries.append(entry)
+
+#         if should_store_new:
+#             filtered_entries.append({
+#                 'data': obj,
+#                 'context': new_context
+#             })
+        
+#         db[key] = filtered_entries
+
+
+
+
+
+
+# def get_key_token(key):
+#     key_bytes = key.encode('utf-8')
+#     hashed_key = hashlib.md5(key_bytes, usedforsecurity=False).digest()
+#     return int.from_bytes(hashed_key, byteorder='big', signed=False)
+
+
+# def get_coordinator_node_id(key_token, token_ring, token_node_map):
+#     token_index = bisect_left(token_ring, key_token) % len(token_ring)
+#     token = token_ring[token_index]
+#     return token_node_map[token]
+
+
+
+
+
+
+
+
+
+
