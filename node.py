@@ -73,22 +73,22 @@ def put(key, obj, context):
         db[key] = filtered_entries
 
 
-def advance_clock(context, max_clock_len=None): 
+def advance_clock(vnode_id, context, max_clock_len=None): 
     if not context:
-        return [ (node_info['id'], 1) ]
+        return [ (vnode_id, 1) ]
 
     updated_context = []
     found = False
 
     for pair in context:
-        if pair[0] == node_info['id']:
+        if pair[0] == vnode_id:
             updated_context.append( (pair[0], pair[1] + 1) )
             found = True
         else: 
             updated_context.append(pair)
     
     if not found:
-        updated_context.append( (node_info['id'], 1) )
+        updated_context.append( (vnode_id, 1) )
 
     if max_clock_len is not None and max_clock_len > 0:
         if len(updated_context) > max_clock_len:
