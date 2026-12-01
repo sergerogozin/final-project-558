@@ -20,7 +20,7 @@ token_ring = []
 token_node_map = {}
 
 
-preference_list_length = 3
+preference_list_length = 5
 
 node_write_history = []
 
@@ -32,7 +32,8 @@ node_info = {
 }
 
 
-db = {}
+vnodes_per_rank = 100
+vnode_stores = {}
 
 
 def get(key):
@@ -158,14 +159,23 @@ def convert_to_token(key):
     return int.from_bytes(hashed_key, byteorder='big', signed=False)
 
 
-def initialize_token_ring_and_map():
+def initialize_token_ring_and_map():    
     token_ring.clear()
     token_node_map.clear()
+    vnode_stores.clear()
     
     for i in range(1, size): 
-        node_token = convert_to_token(f'node-{i}')
-        token_ring.append(node_token)
-        token_node_map[node_token] = f'node-{i}'
+        for j in range(vnodes_per_rank):
+            vnode_id = f"node-{i}-v{j}"
+            vnode_token = convert_to_token(vnode_id)
+
+            token_ring.append(vnode_token)
+            token_node_map[vnode_token] = {
+                "node_rank": i,
+                "vnode_id": vnode_id
+            }
+
+            vnode_stores[vnode_id] = {}
 
     token_ring.sort()
 
