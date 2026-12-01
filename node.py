@@ -135,6 +135,24 @@ def is_descendant(ancestor_clock, descendant_clock):
     return True
 
 
+def get_preference_start_end(key):
+    key_token = convert_to_token(key)
+    
+    #this is the index of the coordinator token
+    index = bisect_left(token_ring, key_token) % len(token_ring)
+    start = index
+
+    counter = 0
+    while counter < preference_list_length:
+        #wraps around back to 0 if goes over the length of the token_ring list
+        index = (index + 1) % len(token_ring)
+        counter += 1
+    
+    end = index
+
+    return [ start, end ]
+
+
 def get_preference_ids(key):
     key_token = convert_to_token(key)
     
@@ -311,6 +329,8 @@ if __name__ == "__main__":
 #         else:
 #             print(f"[Driver-Baseline][Step {step:02d}] rank={target_rank} rejected: {reply}")
         
+
+
 
 
 
