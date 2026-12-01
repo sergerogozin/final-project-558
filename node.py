@@ -113,23 +113,13 @@ def compare_clocks(clock1, clock2):
 
 
 def is_descendant(ancestor_clock, descendant_clock):
-    for descendant_pair in descendant_clock: 
-        for ancestor_pair in ancestor_clock:
-            if ancestor_pair[0] == descendant_pair[0]:
-                if ancestor_pair[1] > descendant_pair[1]:
-                    return False
-                else:
-                    break
+    ancestor_map = dict(ancestor_clock or [])
+    descendant_map = dict(descendant_clock or [])
 
-    for ancestor_pair in ancestor_clock:
-        missing_in_descendant = True
-
-        for descendant_pair in descendant_clock:
-            if descendant_pair[0] == ancestor_pair[0]:
-                missing_in_descendant = False
-                break
-        
-        if missing_in_descendant:
+    for vnode_id, count in ancestor_map.items():
+        if vnode_id not in descendant_map:
+            return False
+        if count > descendant_map[actor]:
             return False
 
     return True
