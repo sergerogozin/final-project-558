@@ -36,11 +36,15 @@ vnodes_per_rank = 100
 vnode_stores = {}
 
 
-def get(key):
-    if key in db:
-        return list(db[key])
-    else:
+def get(vnode_id, key):
+    if vnode_id not in vnode_stores:
         return None
+
+    store = vnode_stores[vnode_id]
+    if key not in store:
+        return None
+    else: 
+        return list(store[key])
 
 
 def put(key, obj, context):    
