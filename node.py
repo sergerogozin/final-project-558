@@ -47,34 +47,35 @@ def get(vnode_id, key):
         return list(store[key])
 
 
-def put(key, obj, context):    
-    if key not in db:
-        db[key] = [{ 
+def put(vnode_id, key, obj, context):    
+    store = vnode_dbs[vnode_id]
+
+    if key not in store:
+        store[key] = [ {"data": obj, "context": context} ]
+        return store[key]
+    
+    filtered_entries = []
+    should_store_new = True
+    
+    for entry in store[key]:
+        outcome = compare_clocks(entry['context'], context)
+
+        if outcome == 'clock2 is descendant' or comparison_outcome == 'same':
+            continue
+        elif comparison_outcome == 'clock1 is descendant':
+            should_store_new = False
+            filtered_entries.append(entry)
+        else:
+            filtered_entries.append(entry)
+
+    if should_store_new:
+        filtered_entries.append({
             'data': obj,
             'context': context
-        }]
-    else:
-        filtered_entries = []
-        should_store_new = True
-
-        for entry in db[key]:
-            comparison_outcome = compare_clocks(entry['context'], context)
-
-            if comparison_outcome == 'clock2 is descendant' or comparison_outcome == 'same':
-                continue
-            elif comparison_outcome == 'clock1 is descendant':
-                should_store_new = False
-                filtered_entries.append(entry)
-            else:
-                filtered_entries.append(entry)
-
-        if should_store_new:
-            filtered_entries.append({
-                'data': obj,
-                'context': context
-            })
+        })
         
-        db[key] = filtered_entries
+    store[key] = filtered_entries
+    return store[key]
 
 
 def advance_clock(vnode_id, context, max_clock_len=None): 
@@ -225,50 +226,67 @@ def run_storage_node():
             }, dest=0, tag=TAG_PUT)
 
 
-def run_driver_node(num_writes=10, max_clock_len=10):
+def run_driver_node(num_writes, max_clock_len=None):
     if size < 2:
         raise RuntimeError("Need at least 2 MPI ranks: 1 driver + >=1 storage node(s).")
 
     initialize_token_ring_and_map()
 
-    key = "test-key"
+    test_key = "test-key"
+    start_index, end_index = get_preference_start_end(test_key)
+
+    running_time_ms = 0
+    
     context = None
-    total_clock_len = 0
-
-    start = time.perf_counter()
-
     for i in range(num_writes):
+        #randomly picks a non-preffered token
+        #the randomness simulates node outages from coordinator node up to selected node exclusivly 
+        random_int = None
+        found_nonpreferred_token_index = False
 
-        prefs = get_preference_ids(key)
-        target_rank = node_id_to_rank(prefs[0])
+        while not found_nonpreferred_token_index:
+            random_int = random.randint(0, len(token_ring) - 1)
 
+            if start_index < end_index:
+                if random_int < start_index or end_index < random_int:
+                    found_nonpreferred_token_index = True
+            else:
+                if end_index < random_int and random_int < start_index:
+                    found_nonpreferred_token_index = True 
+
+        token = token_ring[random_int]
+        
+        token_entry = token_node_map[token]
+        node_rank = token_entry["node_rank"]
+        vnode_id = token_entry["vnode_id"]
+
+        #times the write
+        start = time.perf_counter()
         reply = comm.sendrecv(
             {
-                "key": key,
+                "key": test_key,
+                "vnode_id": vnode_id,
                 "obj": f"val-{i}",
                 "context": context,
-                "max_clock_len": max_clock_len,
+                "max_clock_len": max_clock_len
             },
-            dest=target_rank,
+            dest=node_rank,
             sendtag=TAG_PUT,
-            source=target_rank,
+            source=node_rank,
             recvtag=TAG_PUT,
         )
+        running_time_ms += (time.perf_counter() - start) * 1000
 
-        if reply.get("ok"):
+        if reply is not None and reply.get("ok"):
             context = reply["context"]
-            total_clock_len += len(context) if context else 0
-
-    elapsed_ms = (time.perf_counter() - start) * 1000
-    avg_clock_len = total_clock_len / num_writes if num_writes else 0
 
     print(
-        f"Completed {num_writes} writes in {elapsed_ms:.2f} ms "
-        f"(max_clock_len={max_clock_len}, avg_clock_len={avg_clock_len:.2f})"
+        f"Completed {num_writes} writes in {running_time_ms:.2f} ms"
     )
-
+    
     for worker_rank in range(1, size):
         comm.send(None, dest=worker_rank, tag=TAG_SHUTDOWN)
+
 
 
 def node_id_to_rank(node_id):
