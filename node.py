@@ -2,6 +2,7 @@ import hashlib
 from bisect import bisect_left
 import time
 from mpi4py import MPI
+import random
 
 
 comm = MPI.COMM_WORLD
@@ -47,8 +48,11 @@ def get(vnode_id, key):
         return list(store[key])
 
 
-def put(vnode_id, key, obj, context):    
-    store = vnode_dbs[vnode_id]
+def put(vnode_id, key, obj, context): 
+    if vnode_id not in vnode_stores:
+        vnode_stores[vnode_id] = {}
+
+    store = vnode_stores.get(vnode_id)
 
     if key not in store:
         store[key] = [ {"data": obj, "context": context} ]
@@ -60,9 +64,9 @@ def put(vnode_id, key, obj, context):
     for entry in store[key]:
         outcome = compare_clocks(entry['context'], context)
 
-        if outcome == 'clock2 is descendant' or comparison_outcome == 'same':
+        if outcome == 'clock2 is descendant' or outcome == 'same':
             continue
-        elif comparison_outcome == 'clock1 is descendant':
+        elif outcome == 'clock1 is descendant':
             should_store_new = False
             filtered_entries.append(entry)
         else:
@@ -124,7 +128,7 @@ def is_descendant(ancestor_clock, descendant_clock):
     for vnode_id, count in ancestor_map.items():
         if vnode_id not in descendant_map:
             return False
-        if count > descendant_map[actor]:
+        if count > descendant_map[vnode_id]:
             return False
 
     return True
@@ -194,7 +198,7 @@ def initialize_token_ring_and_map():
 
 
 def run_storage_node():
-    node_info['token'] = convert_to_token(node_info['id'])
+    #node_info['token'] = convert_to_token(node_info['id'])
 
     while True:
         status = MPI.Status()
@@ -203,27 +207,23 @@ def run_storage_node():
 
         if tag == TAG_SHUTDOWN:
             break
-        elif tag == TAG_GET:
-            if not node_info['is_online']:
-                comm.send({'ok': False, 'reason': 'offline'}, dest=0, tag=TAG_GET)
-                continue
-
-            comm.send({'ok': True, 'versions': get(payload['key'])}, dest=0, tag=TAG_GET)
         elif tag == TAG_PUT:
-            if not node_info['is_online']:
-                comm.send({'ok': False, 'reason': 'offline'}, dest=0, tag=TAG_PUT)
-                continue    
-
-            context = advance_clock(payload.get('context'), payload.get('max_clock_len'))
-            put(payload['key'], payload['obj'], context)
-            entries = db.get(payload['key'], [])
+            context = advance_clock(payload.get("vnode_id"), payload.get("context"), payload.get("max_clock_len"))
+            entries = put(payload["vnode_id"], payload['key'], payload['obj'], context)
             
             comm.send({
                 'ok': True,
-                'node_id': node_info['id'],
+                'vnode_id': payload["vnode_id"],
                 'context': context,
                 'versions': entries,
-            }, dest=0, tag=TAG_PUT)
+            }, dest=0, tag=TAG_PUT)        
+        # elif tag == TAG_GET:
+        #     if not node_info['is_online']:
+        #         comm.send({'ok': False, 'reason': 'offline'}, dest=0, tag=TAG_GET)
+        #         continue
+
+        #     comm.send({'ok': True, 'versions': get(payload['key'])}, dest=0, tag=TAG_GET)
+
 
 
 def run_driver_node(num_writes, max_clock_len=None):
@@ -288,14 +288,13 @@ def run_driver_node(num_writes, max_clock_len=None):
         comm.send(None, dest=worker_rank, tag=TAG_SHUTDOWN)
 
 
-
 def node_id_to_rank(node_id):
     return int(node_id.split('-')[1])
 
 
 if __name__ == "__main__":
     if rank == 0:
-        run_driver_node(num_writes=5000, max_clock_len=10)
+        run_driver_node(num_writes=10, max_clock_len=10)
     else:
         run_storage_node()
 
