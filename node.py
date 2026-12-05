@@ -3,6 +3,7 @@ from bisect import bisect_left
 import time
 from mpi4py import MPI
 import random
+import statistics
 
 
 comm = MPI.COMM_WORLD
@@ -12,7 +13,7 @@ size = comm.Get_size()
 
 TAG_PUT = 1
 TAG_GET = 2
-TAG_SET_ONLINE = 3
+TAG_RESET = 3
 TAG_GET_STATS = 4
 TAG_SHUTDOWN = 99
 
@@ -32,8 +33,6 @@ node_info = {
     'is_online': True
 }
 
-
-vnodes_per_rank = 100
 vnode_stores = {}
 
 
@@ -176,7 +175,7 @@ def convert_to_token(key):
     return int.from_bytes(hashed_key, byteorder='big', signed=False)
 
 
-def initialize_token_ring_and_map():    
+def initialize_token_ring_and_map(vnodes_per_rank):    
     token_ring.clear()
     token_node_map.clear()
     vnode_stores.clear()
@@ -198,8 +197,6 @@ def initialize_token_ring_and_map():
 
 
 def run_storage_node():
-    #node_info['token'] = convert_to_token(node_info['id'])
-
     while True:
         status = MPI.Status()
         payload = comm.recv(source=0, tag=MPI.ANY_TAG, status=status)
@@ -216,21 +213,29 @@ def run_storage_node():
                 'vnode_id': payload["vnode_id"],
                 'context': context,
                 'versions': entries,
-            }, dest=0, tag=TAG_PUT)        
-        # elif tag == TAG_GET:
-        #     if not node_info['is_online']:
-        #         comm.send({'ok': False, 'reason': 'offline'}, dest=0, tag=TAG_GET)
-        #         continue
+            }, dest=0, tag=TAG_PUT)  
+        elif tag == TAG_GET_STATS:
+            max_num_versions = 0
+            key = payload.get("key")
 
-        #     comm.send({'ok': True, 'versions': get(payload['key'])}, dest=0, tag=TAG_GET)
+            for vnode_id in vnode_stores:
+                store = vnode_stores[vnode_id]
+
+                if key in store:
+                    max_num_versions = max(max_num_versions, len(store[key]))
+            
+            comm.send({'ok': True, 'max_num_versions': max_num_versions}, dest=0, tag=TAG_GET_STATS)
+        elif tag == TAG_RESET:
+            vnode_stores.clear()
+            comm.send({'ok': True}, dest=0, tag=TAG_RESET)
 
 
 
-def run_driver_node(num_writes, max_clock_len=None):
+def run_driver_node(num_writes, vnodes_per_rank, max_clock_len=None, experiment=1):
     if size < 2:
         raise RuntimeError("Need at least 2 MPI ranks: 1 driver + >=1 storage node(s).")
 
-    initialize_token_ring_and_map()
+    initialize_token_ring_and_map(vnodes_per_rank)
 
     test_key = "test-key"
     start_index, end_index = get_preference_start_end(test_key)
@@ -284,115 +289,141 @@ def run_driver_node(num_writes, max_clock_len=None):
         f"Completed {num_writes} writes in {running_time_ms:.2f} ms"
     )
     
-    for worker_rank in range(1, size):
-        comm.send(None, dest=worker_rank, tag=TAG_SHUTDOWN)
+    max_num_versions = 0
+    
+    if experiment == 2:
+        for rank in range(1, size):
+            reply = comm.sendrecv(
+                {
+                    "key": test_key
+                },
+                dest=rank,
+                sendtag=TAG_GET_STATS,
+                source=rank,
+                recvtag=TAG_GET_STATS,
+            )
+
+            if reply is not None and reply.get("ok"):
+                max_num_versions = max(max_num_versions, reply["max_num_versions"])
+    
+    if experiment == 1:
+        return running_time_ms
+    else:
+        return max_num_versions
 
 
 def node_id_to_rank(node_id):
     return int(node_id.split('-')[1])
 
 
-if __name__ == "__main__":
-    if rank == 0:
-        run_driver_node(num_writes=10, max_clock_len=10)
-    else:
-        run_storage_node()
+def reset_storage_nodes():
+    for node_rank in range(1, size):
+        reply = comm.sendrecv(
+            None,
+            dest=node_rank,
+            sendtag=TAG_RESET,
+            source=node_rank,
+            recvtag=TAG_RESET,
+        )
+
+        if reply is not None and not reply.get("ok"):
+            print('error')
 
 
-# def driver_truncated():
-#     initialize_token_ring_and_map()
+if rank > 0:
+    run_storage_node()
+else:
+    num_of_runs = 500
 
-#     online_map = {f"node-{rank}": True for rank in range(1, size)}
-#     preference_ids = get_preference_ids(target_key)
-#     context = None
-
-#     print(
-#         f"[Driver-Baseline] Key='{target_key}' | max_clock_len={max_clock_len} | "
-#         f"pref_ids={preference_ids}"
-#     )
-
-#     #turns the key's preferred nodes offline
-#     for node_id in preference_ids:
-#         rank = node_id_to_rank(node_id)
-#         online_map[node_id] = False
-#         reply = send_rpc(rank, TAG_SET_ONLINE, False)
-#         print(f"[Driver-Baseline] Set {node_id} (rank {rank}) offline -> {reply}")
-
+    #experiment 1
+    #payload and latency overhead
+    control_times = []
+    for i in range(num_of_runs):
+        control_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000, max_clock_len=10)) 
+        reset_storage_nodes()       
     
-#     for step in range(num_writes):
-#         target_rank = pick_random_online_rank(online_map, rng)
+        i += 1
 
-#         payload = {
-#             "key": target_key,
-#             "value": f"v-trunc-{step}-from-rank-{target_rank}",
-#             "context": context,
-#             "max_clock_len": max_clock_len,
-#         }
-#         reply = send_rpc(target_rank, TAG_PUT, payload)
+    control_times_mean = statistics.mean(control_times)
+    control_times_median = statistics.median(control_times)
+    
+    # control_payloads = []
+    # control_payloads_mean = None
+    # control_payloads_median = None
 
-#         if reply.get("ok"):
-#             node_write_history.append(f'node-{target_rank}')
-#             context = reply.get("context", context)
-#             print(
-#                 f"[Driver-Baseline][Step {step:02d}] rank={target_rank} | "
-#                 f"clock_len={reply.get('clock_len')} | clock={context}"
-#             )
-#         else:
-#             print(f"[Driver-Baseline][Step {step:02d}] rank={target_rank} rejected: {reply}")
+    ex_1_times = []
+    for i in range(num_of_runs):
+        ex_1_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000))
+        reset_storage_nodes()        
+
+        i += 1
+
+    ex_1_times_mean = statistics.mean(ex_1_times)
+    ex_1_times_median = statistics.median(ex_1_times)
+
+    print('\n===Experiment 1: Payload and Latency Overhead===')
         
-
-
-
-
-
-
-
-# def put(key, obj, context):
-#     new_context = advance_clock(context)
+    print("\nControl (max_clock_len=10)")
+    print(f'Mean Running Time: {control_times_mean:.2f} ms')
+    print(f'Median Running Time: {control_times_median:.2f} ms')
+    #print(f'Final Payload Size: {}')
     
-#     if key not in db:
-#         db[key] = [{ 
-#             'data': obj,
-#             'context': [ (node_info['id'], 1) ]
-#         }]
+    print("\nUnbounded (max_clock_len=None)")
+    print(f'Mean Running Time: {ex_1_times_mean:.2f} ms')
+    print(f'Median Running Time: {ex_1_times_median:.2f} ms')
+    # print(f'Final Payload Size: {}')
+
+
+    control_max_versions = []
+    for i in range(num_of_runs):
+        control_max_versions.append(run_driver_node(num_writes=5000, vnodes_per_rank=50, max_clock_len=10, experiment=2)) 
+        reset_storage_nodes()       
+    
+        i += 1
+
+    ex_2_max_versions = []
+    for i in range(num_of_runs):
+        ex_2_max_versions.append(run_driver_node(num_writes=5000, vnodes_per_rank=50, experiment=2)) 
+        reset_storage_nodes()       
+    
+        i += 1
+    
+
+
+
+
+    print("\n=== Experiment 2: Sibling Versions===")
+    print("\nControl (max_clock_len=10)")
+    print(f'Max concurrent versions on a single node: {max(control_max_versions)}')
+
+    print("\nUnbounded (max_clock_len=None)")
+    print(f'Max concurrent versions on a single node: {max(ex_2_max_versions)}')
+
+
+
+
+# if rank != 0:
+#     run_storage_node()
+# else:
+#         control_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000, max_clock_len=10))
+    
+#         ex_1_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000))
+
+#     i += 1
+
+
+
+
+
+# for i in range(num_of_runs):
+#     if rank == 0:
+#         control_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000, max_clock_len=10))
+    
+#         ex_1_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000))
 #     else:
-#         filtered_entries = []
-#         should_store_new = True
-
-#         for entry in db[key]:
-#             comparison_outcome = compare_clocks(entry['context'], new_context)
-
-#             if comparison_outcome == 'clock2 is descendant' or comparison_outcome == 'same':
-#                 continue
-#             elif comparison_outcome == 'clock1 is descendant':
-#                 should_store_new = False
-#                 filtered_entries.append(entry)
-#             else:
-#                 filtered_entries.append(entry)
-
-#         if should_store_new:
-#             filtered_entries.append({
-#                 'data': obj,
-#                 'context': new_context
-#             })
-        
-#         db[key] = filtered_entries
-
-
-
-
-
-
-# def get_key_token(key):
-#     key_bytes = key.encode('utf-8')
-#     hashed_key = hashlib.md5(key_bytes, usedforsecurity=False).digest()
-#     return int.from_bytes(hashed_key, byteorder='big', signed=False)
-
-
-# def get_coordinator_node_id(key_token, token_ring, token_node_map):
-#     token_index = bisect_left(token_ring, key_token) % len(token_ring)
-#     token = token_ring[token_index]
-#     return token_node_map[token]
+#         run_storage_node()
+    
+#     i += 1
 
 
 
@@ -403,3 +434,40 @@ if __name__ == "__main__":
 
 
 
+# for i in range(num_of_runs):
+#     if __name__ == "__main__":
+#         if rank == 0:
+#             control_times.append(run_driver_node(num_writes=50, vnodes_per_rank=5000, max_clock_len=10))
+#         else:
+#             run_storage_node()
+    
+#     i += 1
+
+
+
+
+# for i in range(num_of_runs):
+#     if __name__ == "__main__":
+#         if rank == 0:
+#             ex_1_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000))
+#         else:
+#             run_storage_node()
+    
+#     i += 1
+
+#if rank == 0:
+
+
+
+#experiment 2
+#number of object versions
+
+# control_max_num_versions = []
+# control_max_num_versions_mean = None
+# control_max_num_versions_median = None
+
+# for i in range(num_of_runs):
+#     if rank == 0:
+#         control_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=50, max_clock_len=10, experiment=2))
+    
+#     i += 1
