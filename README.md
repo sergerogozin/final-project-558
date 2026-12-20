@@ -51,9 +51,9 @@ The simulation requires **4 MPI processes**: 1 driver process to coordinate the 
 mpiexec -n 4 python node.py
 ```
 
-*(Note: If you are using OpenMPI on a machine with fewer than 4 physical cores, add the `--oversubscribe` flag: `mpiexec --oversubscribe -n 4 python <script_name>.py`.)*
+*(Note: If you are using OpenMPI on a machine with fewer than 4 physical cores, add the `--oversubscribe` flag: `mpiexec --oversubscribe -n 4 python node.py`.)*
 
 
 ## Output
 
-Upon completion, the script outputs summary statistics (mean and median execution time in ms for Experiment 1; median peak and overall maximum concurrent object versions for Experiment 2) to `stdout` / `<output_file.csv>`.
+Upon completion, the script outputs summary statistics (mean and median execution time in ms for Experiment 1; median peak and overall maximum concurrent object versions for Experiment 2) to the terminal.
