@@ -336,7 +336,7 @@ else:
     num_of_runs = 500
 
     #experiment 1
-    #payload and latency overhead
+    #latency
     control_times = []
     for i in range(num_of_runs):
         control_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000, max_clock_len=10)) 
@@ -346,10 +346,6 @@ else:
 
     control_times_mean = statistics.mean(control_times)
     control_times_median = statistics.median(control_times)
-    
-    # control_payloads = []
-    # control_payloads_mean = None
-    # control_payloads_median = None
 
     ex_1_times = []
     for i in range(num_of_runs):
@@ -361,17 +357,15 @@ else:
     ex_1_times_mean = statistics.mean(ex_1_times)
     ex_1_times_median = statistics.median(ex_1_times)
 
-    print('\n===Experiment 1: Payload and Latency Overhead===')
+    print('\n===Experiment 1: Latency===')
         
     print("\nControl (max_clock_len=10)")
     print(f'Mean Running Time: {control_times_mean:.2f} ms')
     print(f'Median Running Time: {control_times_median:.2f} ms')
-    #print(f'Final Payload Size: {}')
     
     print("\nUnbounded (max_clock_len=None)")
     print(f'Mean Running Time: {ex_1_times_mean:.2f} ms')
     print(f'Median Running Time: {ex_1_times_median:.2f} ms')
-    # print(f'Final Payload Size: {}')
 
 
     control_max_versions = []
@@ -389,85 +383,11 @@ else:
         i += 1
     
 
-
-
-
-    print("\n=== Experiment 2: Sibling Versions===")
+    print("\n=== Experiment 2: Data Reconciliation===")
     print("\nControl (max_clock_len=10)")
     print(f'Max concurrent versions on a single node: {max(control_max_versions)}')
+    print(f'Median concurrent versions on a single node: {statistics.median(control_max_versions)}')
 
     print("\nUnbounded (max_clock_len=None)")
     print(f'Max concurrent versions on a single node: {max(ex_2_max_versions)}')
-
-
-
-
-# if rank != 0:
-#     run_storage_node()
-# else:
-#         control_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000, max_clock_len=10))
-    
-#         ex_1_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000))
-
-#     i += 1
-
-
-
-
-
-# for i in range(num_of_runs):
-#     if rank == 0:
-#         control_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000, max_clock_len=10))
-    
-#         ex_1_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000))
-#     else:
-#         run_storage_node()
-    
-#     i += 1
-
-
-
-
-
-
-
-
-
-
-# for i in range(num_of_runs):
-#     if __name__ == "__main__":
-#         if rank == 0:
-#             control_times.append(run_driver_node(num_writes=50, vnodes_per_rank=5000, max_clock_len=10))
-#         else:
-#             run_storage_node()
-    
-#     i += 1
-
-
-
-
-# for i in range(num_of_runs):
-#     if __name__ == "__main__":
-#         if rank == 0:
-#             ex_1_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=5000))
-#         else:
-#             run_storage_node()
-    
-#     i += 1
-
-#if rank == 0:
-
-
-
-#experiment 2
-#number of object versions
-
-# control_max_num_versions = []
-# control_max_num_versions_mean = None
-# control_max_num_versions_median = None
-
-# for i in range(num_of_runs):
-#     if rank == 0:
-#         control_times.append(run_driver_node(num_writes=5000, vnodes_per_rank=50, max_clock_len=10, experiment=2))
-    
-#     i += 1
+    print(f'Median concurrent versions on a single node: {statistics.median(ex_2_max_versions)}')
